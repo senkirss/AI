@@ -526,6 +526,8 @@
         const PROXY_URL = BACKEND_URL || "/api/chat";
 
         let base64Image = null;
+        let lastImage = null;
+        let lastPrompt = "";
         let selectedSubject = "Umum";
         let isOpen = false;
 
@@ -765,6 +767,7 @@
             const btn = document.getElementById('btn-kirim');
 
             if (!userPrompt && !base64Image) { showToast('Ketik pertanyaan atau lampirkan gambar dulu'); return; }
+            lastPrompt = userPrompt; lastImage = base64Image;
             // Batasi panjang input biar tidak disalahgunakan / spam token
             if (userPrompt.length > 4000) { showToast('Pertanyaan terlalu panjang (maks 4000 karakter)'); return; }
             if (base64Image && base64Image.length > 5 * 1024 * 1024) { showToast('Gambar terlalu besar'); return; }
@@ -883,8 +886,9 @@
                     document.getElementById(typingId)?.remove();
                     console.error(lastErr);
                     const needKey = (lastStatus === 401 && !getApiKey());
-                    const retryHint = needKey ? 'Klik ikon 🔑 di header chat, tempel key AQ.* kamu, Simpan, lalu Kirim lagi.' : ((lastStatus === 503 || lastStatus === 429 || lastStatus === 500) ? 'Server Google sedang penuh — otomatis dicoba 4 model, coba lagi 1-2 menit.' : ((lastStatus === 404) ? 'Model itu pensiun — sudah otomatis dialihkan ke model aktif. Key TIDAK perlu diganti, Kirim lagi saja.' : 'Jika 401/403, buat key baru di AI Studio / cek restriksi. Error lain TIDAK perlu ganti key.'));
-                    container.innerHTML += `<div class="anim-pop rounded-2xl bg-rose-500/10 border border-rose-400/25 p-3 text-rose-200 text-[12px]">⚠️ API Error (${lastStatus}): ${escapeHtml(String(lastErr).slice(0,400))}<br><span class="text-[11px] text-rose-300/70">${retryHint}</span>${needKey ? `<br><button onclick="openApiModal()" class="mt-2 text-[11px] font-bold px-3 py-1.5 rounded-xl btn-primary">🔑 Isi API Key Sekarang</button>` : ''}</div>`;
+                    const bisaRetry = [503, 429, 500].includes(lastStatus);
+                    const retryHint = needKey ? 'Klik ikon 🔑 di header chat, tempel key AQ.* kamu, Simpan, lalu Kirim lagi.' : (bisaRetry ? 'Google lagi penuh / kuota sementara habis — ini bukan salah key. Tunggu sebentar lalu coba lagi.' : ((lastStatus === 404) ? 'Model itu pensiun — sudah otomatis dialihkan ke model aktif. Key TIDAK perlu diganti, Kirim lagi saja.' : 'Jika 401/403, buat key baru di AI Studio / cek restriksi. Error lain TIDAK perlu ganti key.'));
+                    container.innerHTML += `<div class="anim-pop rounded-2xl bg-rose-500/10 border border-rose-400/25 p-3 text-rose-200 text-[12px]">⚠️ API Error (${lastStatus}): ${escapeHtml(String(lastErr).slice(0,400))}<br><span class="text-[11px] text-rose-300/70">${retryHint}</span><br>${needKey ? `<button onclick="openApiModal()" class="mt-2 text-[11px] font-bold px-3 py-1.5 rounded-xl btn-primary">🔑 Isi API Key Sekarang</button>` : bisaRetry ? `<button onclick="ulangKirim()" class="mt-2 text-[11px] font-bold px-3 py-1.5 rounded-xl btn-primary"><i class="fa-solid fa-rotate-right mr-1"></i> Coba Lagi</button>` : ''}</div>`;
                     if (needKey) openApiModal();
                 }
             } catch (error) {
@@ -898,6 +902,18 @@
                 hapusGambar();
                 scrollChat();
             }
+        }
+
+        function ulangKirim() {
+            document.getElementById('prompt_user').value = lastPrompt || "";
+            base64Image = lastImage;
+            if (lastImage) {
+                document.getElementById('image-preview-thumb').src = 'data:image/jpeg;base64,' + lastImage;
+                document.getElementById('file-name').innerText = 'Gambar terlampir (ulang)';
+                const pc = document.getElementById('preview-container');
+                pc.classList.remove('hidden'); pc.classList.add('flex');
+            }
+            kirimPesan();
         }
 
         function copyToClipboard(elementId, btnEl) {
