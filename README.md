@@ -92,4 +92,6 @@ Jika frontend dipasang di domain lain, tambahkan domain itu ke `ALLOWED_ORIGINS`
 
 API key hanya disimpan di Environment Variables Vercel. Jangan menaruhnya di `index.html`, `app.js`, atau file lain yang masuk repository. GitHub akan menolak push yang berisi secret.
 
+Dialog **Pengaturan** meminta sandi sebelum dibuka. Sandi disimpan sebagai hash di `app.js`. Ini hanya penghalang UI di sisi browser, bukan pengamanan server: siapa pun yang bisa membuka aplikasi masih bisa membaca kode dan melewatinya. API key tetap aman karena tidak pernah ada di browser.
+
 Jika key pernah terekspos, hapus key itu di Google AI Studio dan buat yang baru.

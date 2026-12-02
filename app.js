@@ -13,6 +13,11 @@ const DEFAULT_ENDPOINT = "https://ai-mu-flax.vercel.app/api/chat";
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_TEXT_CHARS = 120000;
 
+const SETTINGS_PASSWORD = {
+  sha256: "217e60a471d0a9a0dcfe30a8caa196515bec08bbb286f4a6b5ba1b015865cd72",
+  cyrb53: "6322527692843879"
+};
+
 const state = {
   doc: null,
   quiz: null,
@@ -20,6 +25,8 @@ const state = {
   activePane: "summary",
   busy: { summary: false, quiz: false }
 };
+
+const passwordGate = { busy: false };
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
@@ -970,6 +977,86 @@ function openSettings() {
   setTimeout(() => input.focus(), 50);
 }
 
+function cyrb53(value, seed = 0) {
+  let h1 = 0xdeadbeef ^ seed;
+  let h2 = 0x41c6ce57 ^ seed;
+  for (let index = 0; index < value.length; index += 1) {
+    const char = value.charCodeAt(index);
+    h1 = Math.imul(h1 ^ char, 2654435761);
+    h2 = Math.imul(h2 ^ char, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+}
+
+async function checkSettingsPassword(value) {
+  if (window.crypto && window.crypto.subtle && window.TextEncoder) {
+    try {
+      const digest = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+      const hex = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+      return hex === SETTINGS_PASSWORD.sha256;
+    } catch {
+      // Jatuh ke pemeriksaan cadangan.
+    }
+  }
+  return String(cyrb53(value)) === SETTINGS_PASSWORD.cyrb53;
+}
+
+function requestSettings() {
+  const dialog = $("#password-dialog");
+  const input = $("#password-input");
+  const status = $("#password-status");
+  input.value = "";
+  status.textContent = "";
+  status.className = "status-line";
+  if (typeof dialog.showModal === "function") dialog.showModal();
+  else dialog.setAttribute("open", "");
+  setTimeout(() => input.focus(), 50);
+}
+
+async function submitPassword(event) {
+  event.preventDefault();
+  if (passwordGate.busy) return;
+  const input = $("#password-input");
+  const status = $("#password-status");
+  const submit = $("#btn-submit-password");
+  if (!input.value) {
+    status.textContent = "Masukkan sandi.";
+    status.className = "status-line is-error";
+    input.focus();
+    return;
+  }
+  passwordGate.busy = true;
+  submit.disabled = true;
+  const allowed = await checkSettingsPassword(input.value);
+  passwordGate.busy = false;
+  submit.disabled = false;
+  if (!allowed) {
+    status.textContent = "Sandi salah. Coba lagi.";
+    status.className = "status-line is-error";
+    input.value = "";
+    input.focus();
+    return;
+  }
+  input.value = "";
+  $("#password-dialog").close();
+  openSettings();
+}
+
+function setupPasswordGate() {
+  const dialog = $("#password-dialog");
+  $("#password-form").addEventListener("submit", submitPassword);
+  $("#btn-close-password").addEventListener("click", () => dialog.close());
+  $("#btn-cancel-password").addEventListener("click", () => dialog.close());
+  dialog.addEventListener("close", () => {
+    $("#password-input").value = "";
+    const status = $("#password-status");
+    status.textContent = "";
+    status.className = "status-line";
+  });
+}
+
 function saveSettings() {
   const input = $("#endpoint-input");
   const status = $("#settings-status");
@@ -1054,7 +1141,7 @@ function setupSettings() {
 function init() {
   bindViewButtons();
   $$("[data-open-settings]").forEach((button) => {
-    button.addEventListener("click", openSettings);
+    button.addEventListener("click", requestSettings);
   });
   $("#pick-file").addEventListener("click", () => $("#file-input").click());
   $("#file-input").addEventListener("change", (event) => {
@@ -1071,6 +1158,7 @@ function init() {
   $("#btn-export-pdf").addEventListener("click", exportPDF);
   $("#btn-export-word").addEventListener("click", exportWord);
   setupTabs();
+  setupPasswordGate();
   setupSettings();
   setActivePane("summary");
   setView("home", false);
