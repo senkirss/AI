@@ -116,6 +116,15 @@ function errorState(title, message, retryId) {
   </div>`;
 }
 
+function notReadyState(retryId) {
+  return `<div class="error-state" role="alert">
+    <p class="error-title">Layanan AI belum siap.</p>
+    <p>Backend belum punya <code>GEMINI_API_KEY</code>. Tambahkan key itu di Vercel, lalu redeploy. Key tidak boleh ditempel di repo atau chat.</p>
+    <p class="error-help"><a href="https://github.com/senkirss/AI#deploy-backend-ke-vercel" target="_blank" rel="noopener">Lihat langkah pemasangan key</a></p>
+    ${retryId ? `<button type="button" class="btn btn-quiet" id="${retryId}">Coba lagi</button>` : ""}
+  </div>`;
+}
+
 function emptySummaryState() {
   return `<div class="empty-state">
     <p>Belum ada ringkasan.</p>
@@ -210,7 +219,10 @@ async function callAI(payload) {
   }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(data.error || `Backend membalas ${response.status}.`);
+    const error = new Error(data.error || `Backend membalas ${response.status}.`);
+    error.status = response.status;
+    if (/GEMINI_API_KEY|belum dikonfigurasi/i.test(error.message)) error.code = "NO_KEY";
+    throw error;
   }
   return data;
 }
@@ -399,7 +411,9 @@ async function summarize() {
     showToast(`Ringkasan siap. Model: ${data.model || "Gemini"}.`);
   } catch (error) {
     console.error(error);
-    body.innerHTML = errorState("Ringkasan gagal dibuat.", error.message, "retry-summary");
+    body.innerHTML = error.code === "NO_KEY"
+      ? notReadyState("retry-summary")
+      : errorState("Ringkasan gagal dibuat.", error.message, "retry-summary");
     bindRetry("retry-summary", summarize);
   } finally {
     state.busy.summary = false;
@@ -450,7 +464,9 @@ async function buildQuiz() {
     showToast(`${data.questions.length} soal siap. Model: ${data.model || "Gemini"}.`);
   } catch (error) {
     console.error(error);
-    body.innerHTML = errorState("Kuis gagal dibuat.", error.message, "retry-quiz");
+    body.innerHTML = error.code === "NO_KEY"
+      ? notReadyState("retry-quiz")
+      : errorState("Kuis gagal dibuat.", error.message, "retry-quiz");
     bindRetry("retry-quiz", buildQuiz);
   } finally {
     state.busy.quiz = false;
@@ -1102,11 +1118,16 @@ async function testEndpoint() {
       body: JSON.stringify({ mode: "ping" })
     });
     const data = await response.json().catch(() => ({}));
+    if (response.status === 501 || (data.error && /GEMINI_API_KEY|belum dikonfigurasi/i.test(data.error))) {
+      status.textContent = "Backend hidup, tetapi GEMINI_API_KEY belum diatur. Tambahkan key di Vercel, lalu redeploy.";
+      status.className = "status-line is-error";
+      return;
+    }
     if (!response.ok) {
       throw new Error(data.error || `Backend membalas ${response.status}.`);
     }
     if (data.hasKey === false) {
-      status.textContent = "Backend hidup, tetapi GEMINI_API_KEY belum diatur di server.";
+      status.textContent = "Backend hidup, tetapi GEMINI_API_KEY belum diatur. Tambahkan key di Vercel, lalu redeploy.";
       status.className = "status-line is-error";
     } else {
       status.textContent = "Backend siap dipakai.";

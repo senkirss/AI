@@ -542,6 +542,22 @@ main {
   font-size: .9rem;
 }
 
+.error-state code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(33, 29, 23, .08);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: .86em;
+}
+
+.error-state .error-help {
+  margin-top: 8px;
+}
+
+.error-state .error-help a {
+  text-underline-offset: 2px;
+}
+
 .error-state .btn {
   margin-top: 12px;
 }
