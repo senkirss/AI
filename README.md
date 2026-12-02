@@ -11,7 +11,7 @@ Alat belajar untuk mengubah PDF, DOCX, atau TXT menjadi ringkasan terstruktur da
 - `lib/gemini.js`: prompt, validasi JSON, dan fallback model.
 - `vercel.json`: pengaturan fungsi Vercel.
 - `DESIGN.md`: arah desain.
-- `.github/workflows/pages.yml`: deploy frontend ke GitHub Pages.
+- `.nojekyll`: menonaktifkan pemrosesan Jekyll di GitHub Pages.
 
 ## Deploy backend ke Vercel
 
@@ -54,9 +54,13 @@ Jika project belum terhubung ke GitHub, hubungkan repository `senkirss/AI` di **
 
 1. Buka repository di GitHub.
 2. Masuk ke **Settings -> Pages**.
-3. Pada **Build and deployment**, pilih **GitHub Actions**.
-4. Push ke branch `main`. Workflow `pages.yml` akan menerbitkan `index.html`, `styles.css`, dan `app.js`.
-5. Buka `https://senkirss.github.io/AI/`.
+3. Pada **Build and deployment**, pilih **Deploy from a branch**.
+4. Pilih branch `main` dan folder `/ (root)`, lalu **Save**.
+5. Setelah status **Your site is live**, buka `https://senkirss.github.io/AI/`.
+
+File `.nojekyll` sudah ada, jadi seluruh file statis diterbitkan apa adanya.
+
+Setiap kali `app.js` atau `styles.css` berubah, naikkan nilai `?v=` pada tag `<link>` dan `<script>` di `index.html`. GitHub Pages memberi cache 10 menit; tanpa perubahan versi, sebagian pengunjung bisa memakai file lama.
 
 Frontend di GitHub Pages memanggil backend Vercel. Alamat default ada di `app.js`:
 
