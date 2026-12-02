@@ -38,6 +38,18 @@ Jawaban yang diharapkan:
 
 Jika `hasKey` bernilai `false`, environment variable belum terbaca. Periksa nilainya, lalu redeploy.
 
+### Jika respons masih berasal dari versi lama
+
+Pesan seperti `Server belum dikonfigurasi (GEMINI_API_KEY kosong).` berasal dari kode lama. Artinya project Vercel belum memakai commit terbaru, biasanya karena preset masih **Express** dan build lama dipertahankan.
+
+1. Buka **Settings -> General**.
+2. Set **Framework Preset** ke **Other**.
+3. Kosongkan **Build Command** dan **Output Directory** (biarkan default).
+4. Buka **Deployments**, klik **Redeploy** pada commit terbaru, dan jangan pakai build cache.
+5. Pastikan deployment baru memuat commit terbaru dari branch `main`.
+
+Jika project belum terhubung ke GitHub, hubungkan repository `senkirss/AI` di **Settings -> Git**, atau jalankan `vercel --prod` dari folder project.
+
 ## Deploy frontend ke GitHub Pages
 
 1. Buka repository di GitHub.
