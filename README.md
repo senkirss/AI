@@ -1,0 +1,83 @@
+# Rangkum
+
+Alat belajar untuk mengubah PDF, DOCX, atau TXT menjadi ringkasan terstruktur dan kuis latihan. Ringkasan dan soal disusun dari isi dokumen yang diunggah.
+
+## Isi repository
+
+- `index.html`: antarmuka.
+- `styles.css`: tampilan.
+- `app.js`: parser dokumen, kuis, library, dan ekspor.
+- `api/chat.js`: fungsi serverless Vercel untuk memanggil Gemini.
+- `lib/gemini.js`: prompt, validasi JSON, dan fallback model.
+- `vercel.json`: pengaturan fungsi Vercel.
+- `DESIGN.md`: arah desain.
+- `.github/workflows/pages.yml`: deploy frontend ke GitHub Pages.
+
+## Deploy backend ke Vercel
+
+1. Buka Vercel, lalu import repository `senkirss/AI`.
+2. Framework Preset: pilih **Other** jika tersedia. Jika tidak, biarkan deteksi otomatis.
+3. Buka **Settings -> Environment Variables**. Tambahkan:
+   - Key: `GEMINI_API_KEY`
+   - Value: API key dari Google AI Studio
+   - Environment: `Production`
+4. Klik **Save**, lalu **Redeploy**.
+5. Setelah status **Ready**, tes endpoint:
+
+```bash
+curl -X POST https://PROYEK.vercel.app/api/chat \
+  -H "Content-Type: application/json" \
+  -d "{\"mode\":\"ping\"}"
+```
+
+Jawaban yang diharapkan:
+
+```json
+{ "ok": true, "hasKey": true, "models": ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"] }
+```
+
+Jika `hasKey` bernilai `false`, environment variable belum terbaca. Periksa nilainya, lalu redeploy.
+
+## Deploy frontend ke GitHub Pages
+
+1. Buka repository di GitHub.
+2. Masuk ke **Settings -> Pages**.
+3. Pada **Build and deployment**, pilih **GitHub Actions**.
+4. Push ke branch `main`. Workflow `pages.yml` akan menerbitkan `index.html`, `styles.css`, dan `app.js`.
+5. Buka `https://senkirss.github.io/AI/`.
+
+Frontend di GitHub Pages memanggil backend Vercel. Alamat default ada di `app.js`:
+
+```js
+const DEFAULT_ENDPOINT = "https://ai-mu-flax.vercel.app/api/chat";
+```
+
+Jika nama proyek Vercel berbeda, buka **Pengaturan** di aplikasi, isi alamat backend yang benar, lalu klik **Simpan**. Alamat disimpan di browser.
+
+Jika frontend dibuka dari domain Vercel, aplikasi otomatis memakai `/api/chat` pada domain yang sama.
+
+## CORS
+
+Backend hanya menerima permintaan dari:
+
+- `https://senkirss.github.io`
+- `http://localhost:*`
+- `http://127.0.0.1:*`
+- `https://*.vercel.app`
+
+Jika frontend dipasang di domain lain, tambahkan domain itu ke `ALLOWED_ORIGINS` di `api/chat.js`.
+
+## Batasan versi ini
+
+- Ukuran file maksimal 10 MB.
+- Teks dipotong pada 120.000 karakter sebelum dikirim ke Gemini.
+- Library disimpan di IndexedDB browser, bukan di server.
+- Belum ada login, database, dan pembayaran.
+- Kuota gratis Gemini berlaku. Jika muncul error 429, tunggu kuota harian pulih atau ganti API key.
+- Model yang dipakai: `gemini-2.5-flash`, lalu `gemini-2.0-flash`, lalu `gemini-1.5-flash`.
+
+## Keamanan
+
+API key hanya disimpan di Environment Variables Vercel. Jangan menaruhnya di `index.html`, `app.js`, atau file lain yang masuk repository. GitHub akan menolak push yang berisi secret.
+
+Jika key pernah terekspos, hapus key itu di Google AI Studio dan buat yang baru.

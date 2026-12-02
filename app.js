@@ -1,0 +1,1078 @@
+"use strict";
+
+const CDN = {
+  pdf: "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js",
+  pdfWorker: "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js",
+  mammoth: "https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js",
+  marked: "https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js",
+  purify: "https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js",
+  docx: "https://cdn.jsdelivr.net/npm/docx@8.5.0/build/index.umd.js"
+};
+
+const DEFAULT_ENDPOINT = "https://ai-mu-flax.vercel.app/api/chat";
+const MAX_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_TEXT_CHARS = 120000;
+
+const state = {
+  doc: null,
+  quiz: null,
+  view: "home",
+  activePane: "summary",
+  busy: { summary: false, quiz: false }
+};
+
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+
+const scriptCache = new Map();
+
+function loadScript(src) {
+  if (scriptCache.has(src)) return scriptCache.get(src);
+  const promise = new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = src;
+    script.async = true;
+    script.onload = () => resolve();
+    script.onerror = () => {
+      scriptCache.delete(src);
+      reject(new Error("Gagal memuat pustaka. Periksa koneksi internet."));
+    };
+    document.head.appendChild(script);
+  });
+  scriptCache.set(src, promise);
+  return promise;
+}
+
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, (char) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
+  }[char]));
+}
+
+function showToast(message) {
+  const toast = $("#toast");
+  if (!toast) return;
+  toast.textContent = message;
+  toast.hidden = false;
+  clearTimeout(showToast.timer);
+  showToast.timer = setTimeout(() => {
+    toast.hidden = true;
+  }, 4500);
+}
+
+function formatDate(timestamp) {
+  try {
+    return new Date(timestamp).toLocaleDateString("id-ID", {
+      day: "numeric",
+      month: "long",
+      year: "numeric"
+    });
+  } catch {
+    return "";
+  }
+}
+
+function slugify(value) {
+  return String(value)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60) || "rangkum";
+}
+
+function stripInline(value) {
+  return String(value)
+    .replace(/\*\*(.*?)\*\*/g, "$1")
+    .replace(/\*(.*?)\*/g, "$1")
+    .replace(/`(.*?)`/g, "$1")
+    .replace(/\[(.*?)\]\(.*?\)/g, "$1")
+    .trim();
+}
+
+function stripLeadingSummaryHeading(markdown) {
+  return String(markdown || "").replace(/^\s*#{1,3}\s*Ringkasan\s*(?:\n+|$)/i, "");
+}
+
+function loadingState(message) {
+  return `<div class="loading-state" role="status"><p>${escapeHtml(message)}</p><div class="loading-bar" aria-hidden="true"></div></div>`;
+}
+
+function errorState(title, message, retryId) {
+  return `<div class="error-state" role="alert">
+    <p class="error-title">${escapeHtml(title)}</p>
+    <p>${escapeHtml(message)}</p>
+    ${retryId ? `<button type="button" class="btn btn-quiet" id="${retryId}">Coba lagi</button>` : ""}
+  </div>`;
+}
+
+function emptySummaryState() {
+  return `<div class="empty-state">
+    <p>Belum ada ringkasan.</p>
+    <p class="muted">Klik Buat ringkasan untuk menyusun ringkasan, poin utama, dan glosarium dari dokumen ini.</p>
+  </div>`;
+}
+
+function emptyQuizState() {
+  return `<div class="empty-state">
+    <p>Belum ada kuis.</p>
+    <p class="muted">Atur jumlah soal dan tingkat kesulitan, lalu klik Buat kuis.</p>
+  </div>`;
+}
+
+function bindRetry(id, handler) {
+  const button = document.getElementById(id);
+  if (button) button.addEventListener("click", handler);
+}
+
+async function ensureMarkdown() {
+  if (!ensureMarkdown.ready) {
+    ensureMarkdown.ready = Promise.all([
+      loadScript(CDN.marked),
+      loadScript(CDN.purify)
+    ]);
+  }
+  return ensureMarkdown.ready;
+}
+
+async function renderMarkdown(markdown) {
+  const text = String(markdown || "").trim();
+  if (!text) {
+    return `<div class="empty-state"><p>Ringkasan kosong.</p><p class="muted">Coba buat ulang ringkasan.</p></div>`;
+  }
+  try {
+    await ensureMarkdown();
+    if (window.marked && window.DOMPurify) {
+      const html = window.marked.parse(text, { gfm: true, breaks: true });
+      return `<div class="md">${window.DOMPurify.sanitize(html)}</div>`;
+    }
+  } catch (error) {
+    console.error(error);
+  }
+  return `<div class="md"><pre>${escapeHtml(text)}</pre></div>`;
+}
+
+function getStoredEndpoint() {
+  try {
+    return localStorage.getItem("rangkum_endpoint");
+  } catch {
+    return null;
+  }
+}
+
+function setStoredEndpoint(value) {
+  try {
+    localStorage.setItem("rangkum_endpoint", value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function getEndpoint() {
+  const saved = getStoredEndpoint();
+  if (saved) return saved;
+  const host = location.hostname;
+  if (host.endsWith("vercel.app") || host === "localhost" || host === "127.0.0.1") {
+    return "/api/chat";
+  }
+  return DEFAULT_ENDPOINT;
+}
+
+async function callAI(payload) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 90000);
+  let response;
+  try {
+    response = await fetch(getEndpoint(), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: controller.signal
+    });
+  } catch (error) {
+    if (error.name === "AbortError") {
+      throw new Error("Server terlalu lama menjawab. Coba lagi.");
+    }
+    throw new Error("Tidak bisa menghubungi backend. Periksa alamat backend di Pengaturan.");
+  } finally {
+    clearTimeout(timer);
+  }
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(data.error || `Backend membalas ${response.status}.`);
+  }
+  return data;
+}
+
+function openDB() {
+  if (!openDB.promise) {
+    openDB.promise = new Promise((resolve, reject) => {
+      if (typeof indexedDB === "undefined") {
+        reject(new Error("Browser ini tidak mendukung penyimpanan lokal."));
+        return;
+      }
+      const request = indexedDB.open("rangkum", 1);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains("documents")) {
+          const store = db.createObjectStore("documents", { keyPath: "id" });
+          store.createIndex("createdAt", "createdAt");
+        }
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error || new Error("Gagal membuka penyimpanan."));
+    });
+  }
+  return openDB.promise;
+}
+
+async function idbPut(doc) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("documents", "readwrite");
+    tx.objectStore("documents").put(doc);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+async function idbAll() {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("documents", "readonly");
+    const request = tx.objectStore("documents").getAll();
+    request.onsuccess = () => {
+      const list = request.result || [];
+      list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      resolve(list);
+    };
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function idbGet(id) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("documents", "readonly");
+    const request = tx.objectStore("documents").get(id);
+    request.onsuccess = () => resolve(request.result || null);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function idbDelete(id) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("documents", "readwrite");
+    tx.objectStore("documents").delete(id);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+function cleanText(value) {
+  return String(value)
+    .replace(/\r/g, "")
+    .replace(/\u00a0/g, " ")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+async function parseFile(file) {
+  const extension = file.name.split(".").pop().toLowerCase();
+  if (extension === "txt") {
+    return { text: await file.text(), pages: null };
+  }
+  if (extension === "pdf") {
+    await loadScript(CDN.pdf);
+    if (!window.pdfjsLib) throw new Error("Pembaca PDF gagal dimuat.");
+    window.pdfjsLib.GlobalWorkerOptions.workerSrc = CDN.pdfWorker;
+    const pdf = await window.pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+    const pages = [];
+    for (let index = 1; index <= pdf.numPages; index += 1) {
+      const page = await pdf.getPage(index);
+      const content = await page.getTextContent();
+      pages.push(content.items.map((item) => item.str).join(" "));
+    }
+    return { text: pages.join("\n\n"), pages: pdf.numPages };
+  }
+  if (extension === "docx") {
+    await loadScript(CDN.mammoth);
+    if (!window.mammoth) throw new Error("Pembaca DOCX gagal dimuat.");
+    const result = await window.mammoth.extractRawText({ arrayBuffer: await file.arrayBuffer() });
+    return { text: result.value, pages: null };
+  }
+  throw new Error("Format file tidak didukung.");
+}
+
+function setUploadStatus(message, kind) {
+  const element = $("#upload-status");
+  if (!element) return;
+  element.textContent = message || "";
+  element.classList.toggle("is-error", kind === "error");
+  element.classList.toggle("is-loading", kind === "loading");
+}
+
+async function handleFile(file) {
+  const extension = file.name.split(".").pop().toLowerCase();
+  if (file.size > MAX_FILE_BYTES) {
+    setUploadStatus("File lebih dari 10 MB. Pilih file yang lebih kecil.", "error");
+    return;
+  }
+  if (!["pdf", "docx", "txt"].includes(extension)) {
+    setUploadStatus("Format harus PDF, DOCX, atau TXT.", "error");
+    return;
+  }
+
+  setUploadStatus(`Membaca ${file.name}...`, "loading");
+  try {
+    const parsed = await parseFile(file);
+    let text = cleanText(parsed.text || "");
+    if (text.length < 20) {
+      throw new Error("Teks tidak terbaca. File mungkin hasil scan atau kosong.");
+    }
+    let truncated = false;
+    if (text.length > MAX_TEXT_CHARS) {
+      text = text.slice(0, MAX_TEXT_CHARS);
+      truncated = true;
+    }
+    const canUuid = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function";
+    const doc = {
+      id: canUuid ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+      title: file.name.replace(/\.[^.]+$/, "") || "Dokumen tanpa judul",
+      fileName: file.name,
+      pages: parsed.pages || null,
+      text,
+      truncated,
+      createdAt: Date.now(),
+      summary: null,
+      quiz: null
+    };
+    state.doc = doc;
+    state.quiz = null;
+    setActivePane("summary");
+    await idbPut(doc).catch(() => {});
+    setUploadStatus("");
+    setView("workspace");
+    if (truncated) showToast("Dokumen dipotong ke 120.000 karakter agar muat diproses.");
+  } catch (error) {
+    console.error(error);
+    setUploadStatus(error.message || "Gagal membaca file.", "error");
+  }
+}
+
+function setSummaryBusy(busy) {
+  const button = $("#btn-summarize");
+  if (!button) return;
+  button.disabled = busy || !state.doc;
+  button.textContent = busy ? "Menyusun..." : "Buat ringkasan";
+}
+
+async function summarize() {
+  if (!state.doc || state.busy.summary) return;
+  state.busy.summary = true;
+  setActivePane("summary");
+  const body = $("#summary-body");
+  body.innerHTML = loadingState("Menyusun ringkasan dari dokumen...");
+  setSummaryBusy(true);
+  try {
+    const data = await callAI({ mode: "summary", text: state.doc.text });
+    const html = await renderMarkdown(stripLeadingSummaryHeading(data.summary || ""));
+    if (state.doc) {
+      state.doc.summary = data.summary;
+      await idbPut(state.doc).catch(() => {});
+    }
+    body.innerHTML = html;
+    updateExportButtons();
+    showToast(`Ringkasan siap. Model: ${data.model || "Gemini"}.`);
+  } catch (error) {
+    console.error(error);
+    body.innerHTML = errorState("Ringkasan gagal dibuat.", error.message, "retry-summary");
+    bindRetry("retry-summary", summarize);
+  } finally {
+    state.busy.summary = false;
+    setSummaryBusy(false);
+  }
+}
+
+function setQuizBusy(busy) {
+  const button = $("#btn-generate-quiz");
+  if (button) {
+    button.disabled = busy || !state.doc;
+    button.textContent = busy ? "Menyusun..." : "Buat kuis";
+  }
+  ["quiz-count", "quiz-level", "quiz-type"].forEach((id) => {
+    const element = document.getElementById(id);
+    if (element) element.disabled = busy || !state.doc;
+  });
+}
+
+async function buildQuiz() {
+  if (!state.doc || state.busy.quiz) return;
+  state.busy.quiz = true;
+  const count = Number($("#quiz-count").value);
+  const difficulty = $("#quiz-level").value;
+  const type = $("#quiz-type").value;
+  setActivePane("quiz");
+  const body = $("#quiz-body");
+  body.innerHTML = loadingState(`Menyusun ${count} soal...`);
+  setQuizBusy(true);
+  try {
+    const data = await callAI({
+      mode: "quiz",
+      text: state.doc.text,
+      count,
+      difficulty,
+      type
+    });
+    if (!Array.isArray(data.questions) || data.questions.length === 0) {
+      throw new Error("AI tidak mengembalikan soal. Coba lagi.");
+    }
+    state.quiz = { questions: data.questions, answers: {}, checked: false, score: null };
+    if (state.doc) {
+      state.doc.quiz = state.quiz;
+      await idbPut(state.doc).catch(() => {});
+    }
+    renderQuiz();
+    updateExportButtons();
+    showToast(`${data.questions.length} soal siap. Model: ${data.model || "Gemini"}.`);
+  } catch (error) {
+    console.error(error);
+    body.innerHTML = errorState("Kuis gagal dibuat.", error.message, "retry-quiz");
+    bindRetry("retry-quiz", buildQuiz);
+  } finally {
+    state.busy.quiz = false;
+    setQuizBusy(false);
+  }
+}
+
+function renderQuiz() {
+  const body = $("#quiz-body");
+  const quiz = state.quiz;
+  if (!quiz || !quiz.questions || quiz.questions.length === 0) {
+    body.innerHTML = emptyQuizState();
+    return;
+  }
+
+  const questionsHtml = quiz.questions.map((question, index) => {
+    const options = [["A", question.opsi_a], ["B", question.opsi_b]];
+    if (question.tipe === "pg") {
+      options.push(["C", question.opsi_c], ["D", question.opsi_d]);
+    }
+    const optionsHtml = options.map(([letter, text]) => {
+      const checked = quiz.answers?.[index] === letter ? " checked" : "";
+      const disabled = quiz.checked ? " disabled" : "";
+      return `<label class="option" data-option="${letter}">
+        <input type="radio" name="q-${index}" value="${letter}"${checked}${disabled}>
+        <span class="option-letter">${letter}</span>
+        <span class="option-text">${escapeHtml(text || "")}</span>
+        <span class="mark" aria-hidden="true"></span>
+      </label>`;
+    }).join("");
+    const explanation = quiz.checked
+      ? `<div class="explanation"><strong>Kunci: ${escapeHtml(question.jawaban_benar)}.</strong> ${escapeHtml(question.pembahasan || "Pembahasan tidak tersedia.")}</div>`
+      : "";
+    return `<fieldset class="question" data-q="${index}">
+      <legend><span class="q-num" aria-hidden="true">${String(index + 1).padStart(2, "0")}</span> ${escapeHtml(question.pertanyaan)}</legend>
+      <div class="options">${optionsHtml}</div>
+      ${explanation}
+    </fieldset>`;
+  }).join("");
+
+  let actionsHtml;
+  if (quiz.checked && quiz.score) {
+    actionsHtml = `<div class="score-card">
+        <p class="score-label">Skor</p>
+        <p class="score-value">${quiz.score.correct} / ${quiz.score.total}</p>
+        <p class="muted">${quiz.score.percent}% benar</p>
+      </div>
+      <button type="button" class="btn btn-primary" id="btn-retry-quiz">Ulangi kuis</button>`;
+  } else {
+    actionsHtml = `<button type="button" class="btn btn-primary" id="btn-check-quiz">Periksa jawaban</button>
+      <p class="muted quiz-hint">Jawab semua soal, lalu periksa.</p>`;
+  }
+
+  body.innerHTML = `${questionsHtml}<div class="quiz-actions">${actionsHtml}</div>`;
+
+  if (quiz.checked) {
+    markAnswers();
+    const retry = $("#btn-retry-quiz");
+    if (retry) retry.addEventListener("click", resetQuiz);
+    return;
+  }
+
+  const check = $("#btn-check-quiz");
+  if (check) check.addEventListener("click", checkQuiz);
+  quiz.questions.forEach((_, index) => {
+    $$(`input[name="q-${index}"]`, body).forEach((input) => {
+      input.addEventListener("change", () => {
+        quiz.answers[index] = input.value;
+      });
+    });
+  });
+}
+
+function checkQuiz() {
+  const quiz = state.quiz;
+  if (!quiz) return;
+  let correct = 0;
+  quiz.questions.forEach((question, index) => {
+    if (quiz.answers?.[index] === question.jawaban_benar) correct += 1;
+  });
+  const total = quiz.questions.length;
+  quiz.score = { correct, total, percent: Math.round((correct / total) * 100) };
+  quiz.checked = true;
+  if (state.doc) {
+    state.doc.quiz = quiz;
+    idbPut(state.doc).catch(() => {});
+  }
+  renderQuiz();
+}
+
+function resetQuiz() {
+  const quiz = state.quiz;
+  if (!quiz) return;
+  state.quiz = { questions: quiz.questions, answers: {}, checked: false, score: null };
+  if (state.doc) {
+    state.doc.quiz = state.quiz;
+    idbPut(state.doc).catch(() => {});
+  }
+  renderQuiz();
+}
+
+function markAnswers() {
+  const quiz = state.quiz;
+  if (!quiz || !quiz.checked) return;
+  quiz.questions.forEach((question, index) => {
+    const fieldset = $(`.question[data-q="${index}"]`);
+    if (!fieldset) return;
+    $$(".option", fieldset).forEach((label) => {
+      const letter = label.dataset.option;
+      const chosen = quiz.answers?.[index] === letter;
+      const correct = letter === question.jawaban_benar;
+      label.classList.toggle("is-correct", correct);
+      label.classList.toggle("is-wrong", chosen && !correct);
+      const mark = $(".mark", label);
+      if (mark) mark.textContent = correct ? "Benar" : (chosen ? "Salah" : "");
+    });
+  });
+}
+
+function updateExportButtons() {
+  const doc = state.doc;
+  const canExport = Boolean(doc && (doc.summary || doc.quiz));
+  const pdf = $("#btn-export-pdf");
+  const word = $("#btn-export-word");
+  if (pdf) pdf.disabled = !canExport;
+  if (word) word.disabled = !canExport;
+}
+
+function updateWorkspaceControls() {
+  const hasDoc = Boolean(state.doc);
+  const summarizeButton = $("#btn-summarize");
+  if (summarizeButton) {
+    summarizeButton.disabled = !hasDoc || state.busy.summary;
+    summarizeButton.textContent = state.busy.summary ? "Menyusun..." : "Buat ringkasan";
+  }
+  const quizButton = $("#btn-generate-quiz");
+  if (quizButton) {
+    quizButton.disabled = !hasDoc || state.busy.quiz;
+    quizButton.textContent = state.busy.quiz ? "Menyusun..." : "Buat kuis";
+  }
+  ["quiz-count", "quiz-level", "quiz-type"].forEach((id) => {
+    const element = document.getElementById(id);
+    if (element) element.disabled = !hasDoc || state.busy.quiz;
+  });
+  updateExportButtons();
+}
+
+function renderWorkspace() {
+  const doc = state.doc;
+  const title = $("#doc-title");
+  const meta = $("#doc-meta");
+  const summaryBody = $("#summary-body");
+  const quizBody = $("#quiz-body");
+
+  if (!doc) {
+    title.textContent = "Belum ada dokumen";
+    meta.textContent = "Unggah dokumen dari halaman Mulai.";
+    summaryBody.innerHTML = emptySummaryState();
+    quizBody.innerHTML = emptyQuizState();
+    state.quiz = null;
+    updateWorkspaceControls();
+    return;
+  }
+
+  title.textContent = doc.title;
+  const parts = [];
+  if (doc.pages) parts.push(`${doc.pages} halaman`);
+  parts.push(`${doc.text.length.toLocaleString("id-ID")} karakter`);
+  if (doc.truncated) parts.push("dipotong");
+  meta.textContent = parts.join(" · ");
+
+  if (doc.summary) {
+    renderMarkdown(stripLeadingSummaryHeading(doc.summary)).then((html) => {
+      if (state.doc === doc) summaryBody.innerHTML = html;
+    });
+  } else {
+    summaryBody.innerHTML = emptySummaryState();
+  }
+
+  if (doc.quiz) {
+    state.quiz = doc.quiz;
+    renderQuiz();
+  } else {
+    state.quiz = null;
+    quizBody.innerHTML = emptyQuizState();
+  }
+
+  updateWorkspaceControls();
+}
+
+function bindViewButtons(root = document) {
+  $$("[data-view]", root).forEach((element) => {
+    if (element.dataset.boundView) return;
+    element.dataset.boundView = "1";
+    element.addEventListener("click", (event) => {
+      event.preventDefault();
+      setView(element.dataset.view);
+    });
+  });
+}
+
+function setView(name, focusHeading = true) {
+  state.view = name;
+  $$("[data-view-panel]").forEach((panel) => {
+    panel.hidden = panel.dataset.viewPanel !== name;
+  });
+  $$(".nav-link, .bottom-link").forEach((button) => {
+    const active = button.dataset.view === name;
+    button.classList.toggle("is-active", active);
+    if (button.classList.contains("nav-link")) {
+      if (active) button.setAttribute("aria-current", "page");
+      else button.removeAttribute("aria-current");
+    }
+  });
+  if (name === "library") renderLibrary();
+  if (name === "workspace") renderWorkspace();
+  if (focusHeading) {
+    const panel = $(`[data-view-panel="${name}"]`);
+    const heading = panel?.querySelector("h1, h2");
+    if (heading) {
+      heading.setAttribute("tabindex", "-1");
+      heading.focus({ preventScroll: true });
+    }
+  }
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+function setActivePane(name) {
+  state.activePane = name;
+  $$(".pane-tabs [role=tab]").forEach((tab) => {
+    const active = tab.dataset.pane === name;
+    tab.setAttribute("aria-selected", active ? "true" : "false");
+    tab.tabIndex = active ? 0 : -1;
+  });
+  $$(".pane").forEach((pane) => {
+    pane.classList.toggle("is-active", pane.id === `pane-${name}`);
+  });
+}
+
+function setupTabs() {
+  const tabs = $$(".pane-tabs [role=tab]");
+  tabs.forEach((tab) => {
+    tab.addEventListener("click", () => setActivePane(tab.dataset.pane));
+    tab.addEventListener("keydown", (event) => {
+      if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+      event.preventDefault();
+      const index = tabs.indexOf(tab);
+      const next = event.key === "ArrowRight"
+        ? (index + 1) % tabs.length
+        : (index - 1 + tabs.length) % tabs.length;
+      tabs[next].focus();
+      setActivePane(tabs[next].dataset.pane);
+    });
+  });
+}
+
+function setupDropzone() {
+  const dropzone = $("#dropzone");
+  if (!dropzone) return;
+  ["dragenter", "dragover"].forEach((eventName) => {
+    dropzone.addEventListener(eventName, (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      dropzone.classList.add("is-dragging");
+    });
+  });
+  ["dragleave", "dragend"].forEach((eventName) => {
+    dropzone.addEventListener(eventName, (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      dropzone.classList.remove("is-dragging");
+    });
+  });
+  dropzone.addEventListener("drop", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    dropzone.classList.remove("is-dragging");
+    const file = event.dataTransfer?.files?.[0];
+    if (file) handleFile(file);
+  });
+}
+
+async function renderLibrary() {
+  const list = $("#library-list");
+  if (!list) return;
+  list.innerHTML = loadingState("Membaca library...");
+  let docs = [];
+  try {
+    docs = await idbAll();
+  } catch (error) {
+    console.error(error);
+    list.innerHTML = errorState("Library tidak bisa dibuka.", "Browser ini memblokir penyimpanan lokal.", "");
+    return;
+  }
+  if (docs.length === 0) {
+    list.innerHTML = `<div class="library-empty">
+      <p>Belum ada dokumen tersimpan.</p>
+      <p class="muted">Unggah dokumen pertamamu untuk mulai.</p>
+      <button type="button" class="btn btn-primary" data-view="home">Unggah dokumen</button>
+    </div>`;
+    bindViewButtons(list);
+    return;
+  }
+  list.innerHTML = docs.map((doc) => `<article class="doc-card">
+      <div>
+        <h2>${escapeHtml(doc.title)}</h2>
+        <p class="doc-meta">${doc.pages ? `${doc.pages} halaman · ` : ""}${formatDate(doc.createdAt)}</p>
+        <p class="doc-status">${doc.summary ? "Ringkasan tersedia" : "Belum ada ringkasan"}${doc.quiz ? " · Kuis tersedia" : ""}</p>
+      </div>
+      <div class="doc-actions">
+        <button type="button" class="btn btn-primary" data-open-doc="${escapeHtml(doc.id)}">Buka</button>
+        <button type="button" class="btn btn-quiet" data-delete-doc="${escapeHtml(doc.id)}">Hapus</button>
+      </div>
+    </article>`).join("");
+  $$("[data-open-doc]", list).forEach((button) => {
+    button.addEventListener("click", () => openDoc(button.dataset.openDoc));
+  });
+  $$("[data-delete-doc]", list).forEach((button) => {
+    button.addEventListener("click", () => removeDoc(button.dataset.deleteDoc));
+  });
+}
+
+async function openDoc(id) {
+  try {
+    const doc = await idbGet(id);
+    if (!doc) throw new Error("Dokumen tidak ditemukan.");
+    state.doc = doc;
+    state.quiz = doc.quiz || null;
+    setActivePane("summary");
+    setView("workspace");
+  } catch (error) {
+    console.error(error);
+    showToast(error.message || "Gagal membuka dokumen.");
+  }
+}
+
+async function removeDoc(id) {
+  if (!window.confirm("Hapus dokumen ini dari library?")) return;
+  try {
+    await idbDelete(id);
+    if (state.doc && state.doc.id === id) {
+      state.doc = null;
+      state.quiz = null;
+      renderWorkspace();
+    }
+    await renderLibrary();
+    showToast("Dokumen dihapus.");
+  } catch (error) {
+    console.error(error);
+    showToast("Gagal menghapus dokumen.");
+  }
+}
+
+function buildExportHTML() {
+  const doc = state.doc;
+  if (!doc) return "";
+  let summaryHtml = "<p>Belum ada ringkasan.</p>";
+  if (doc.summary) {
+    const summaryText = stripLeadingSummaryHeading(doc.summary);
+    try {
+      const raw = window.marked
+        ? window.marked.parse(summaryText, { gfm: true, breaks: true })
+        : escapeHtml(summaryText).replace(/\n/g, "<br>");
+      summaryHtml = window.DOMPurify ? window.DOMPurify.sanitize(raw) : escapeHtml(summaryText);
+    } catch {
+      summaryHtml = `<pre>${escapeHtml(summaryText)}</pre>`;
+    }
+  }
+  const quiz = state.quiz || doc.quiz;
+  let quizHtml = "<p>Belum ada kuis.</p>";
+  if (quiz && Array.isArray(quiz.questions) && quiz.questions.length > 0) {
+    quizHtml = quiz.questions.map((question, index) => {
+      const options = [["A", question.opsi_a], ["B", question.opsi_b]];
+      if (question.tipe === "pg") options.push(["C", question.opsi_c], ["D", question.opsi_d]);
+      return `<div class="q">
+        <p><strong>${index + 1}.</strong> ${escapeHtml(question.pertanyaan)}</p>
+        <ol type="A">${options.map(([, text]) => `<li>${escapeHtml(text || "")}</li>`).join("")}</ol>
+        <p class="key"><strong>Kunci: ${escapeHtml(question.jawaban_benar)}.</strong> ${escapeHtml(question.pembahasan || "")}</p>
+      </div>`;
+    }).join("");
+  }
+  return `<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>${escapeHtml(doc.title)}</title>
+<style>
+  body { max-width: 720px; margin: 0 auto; padding: 24px; color: #1f1b16; font-family: Georgia, "Times New Roman", serif; line-height: 1.6; }
+  h1, h2, h3 { line-height: 1.2; }
+  h1 { font-size: 1.6rem; }
+  h2 { margin-top: 1.4em; font-size: 1.2rem; }
+  h3 { font-size: 1.05rem; }
+  .meta { color: #6e6456; font-size: .9rem; }
+  ul, ol { padding-left: 1.4em; }
+  .q { margin: 0 0 1em; break-inside: avoid; }
+  .key { padding: 8px 10px; border-left: 3px solid #9a3412; background: #f3eee3; }
+  @media print { body { padding: 0; } .key { background: none; } }
+</style>
+</head>
+<body>
+  <h1>${escapeHtml(doc.title)}</h1>
+  <p class="meta">${doc.pages ? `${doc.pages} halaman · ` : ""}Dibuat ${formatDate(doc.createdAt)}</p>
+  <h2>Ringkasan</h2>
+  ${summaryHtml}
+  <h2>Kuis</h2>
+  ${quizHtml}
+</body>
+</html>`;
+}
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function exportPDF() {
+  if (!state.doc) return;
+  await ensureMarkdown().catch(() => {});
+  const printWindow = window.open("", "_blank");
+  if (!printWindow) {
+    showToast("Popup diblokir. Izinkan popup untuk ekspor PDF.");
+    return;
+  }
+  printWindow.document.open();
+  printWindow.document.write(buildExportHTML());
+  printWindow.document.close();
+  printWindow.focus();
+  printWindow.onafterprint = () => printWindow.close();
+  setTimeout(() => {
+    try {
+      printWindow.print();
+    } catch (error) {
+      console.error(error);
+      printWindow.close();
+    }
+  }, 400);
+}
+
+async function exportWord() {
+  if (!state.doc) return;
+  await ensureMarkdown().catch(() => {});
+  try {
+    await loadScript(CDN.docx);
+    if (window.docx && window.docx.Document && window.docx.Packer) {
+      const { Document, Packer, Paragraph, TextRun, HeadingLevel } = window.docx;
+      const children = [
+        new Paragraph({ text: state.doc.title, heading: HeadingLevel.TITLE })
+      ];
+      const summary = stripLeadingSummaryHeading(state.doc.summary || "");
+      if (summary) {
+        children.push(new Paragraph({ text: "Ringkasan", heading: HeadingLevel.HEADING_1 }));
+        summary.split(/\n+/).forEach((line) => {
+          const text = line.trim();
+          if (!text) return;
+          if (text.startsWith("### ")) {
+            children.push(new Paragraph({ text: stripInline(text.slice(4)), heading: HeadingLevel.HEADING_3 }));
+          } else if (text.startsWith("## ")) {
+            children.push(new Paragraph({ text: stripInline(text.slice(3)), heading: HeadingLevel.HEADING_2 }));
+          } else if (text.startsWith("# ")) {
+            children.push(new Paragraph({ text: stripInline(text.slice(2)), heading: HeadingLevel.HEADING_1 }));
+          } else if (/^[-*]\s+/.test(text)) {
+            children.push(new Paragraph({ text: stripInline(text.replace(/^[-*]\s+/, "")), bullet: { level: 0 } }));
+          } else {
+            children.push(new Paragraph({ text: stripInline(text) }));
+          }
+        });
+      }
+      const quiz = state.quiz || state.doc.quiz;
+      if (quiz && Array.isArray(quiz.questions) && quiz.questions.length > 0) {
+        children.push(new Paragraph({ text: "Kuis", heading: HeadingLevel.HEADING_1 }));
+        quiz.questions.forEach((question, index) => {
+          children.push(new Paragraph({
+            text: `${index + 1}. ${stripInline(question.pertanyaan)}`,
+            heading: HeadingLevel.HEADING_3
+          }));
+          const options = [["A", question.opsi_a], ["B", question.opsi_b]];
+          if (question.tipe === "pg") options.push(["C", question.opsi_c], ["D", question.opsi_d]);
+          options.forEach(([letter, text]) => {
+            children.push(new Paragraph({ text: `${letter}. ${stripInline(text || "")}` }));
+          });
+          children.push(new Paragraph({
+            children: [new TextRun({
+              text: `Kunci: ${question.jawaban_benar}. ${stripInline(question.pembahasan || "")}`,
+              italics: true
+            })]
+          }));
+        });
+      }
+      const document = new Document({ sections: [{ children }] });
+      const blob = await Packer.toBlob(document);
+      downloadBlob(blob, `${slugify(state.doc.title)}.docx`);
+      showToast("File Word (.docx) diunduh.");
+      return;
+    }
+  } catch (error) {
+    console.error(error);
+  }
+  const html = buildExportHTML();
+  const blob = new Blob(["\ufeff", html], { type: "application/msword" });
+  downloadBlob(blob, `${slugify(state.doc.title)}.doc`);
+  showToast("File Word (.doc) diunduh.");
+}
+
+function openSettings() {
+  const dialog = $("#settings-dialog");
+  const input = $("#endpoint-input");
+  const status = $("#settings-status");
+  input.value = getEndpoint();
+  status.textContent = "";
+  status.className = "status-line";
+  if (typeof dialog.showModal === "function") dialog.showModal();
+  else dialog.setAttribute("open", "");
+  setTimeout(() => input.focus(), 50);
+}
+
+function saveSettings() {
+  const input = $("#endpoint-input");
+  const status = $("#settings-status");
+  const raw = input.value.trim();
+  if (!raw) {
+    status.textContent = "Alamat backend tidak boleh kosong.";
+    status.className = "status-line is-error";
+    return;
+  }
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    status.textContent = "Alamat tidak valid. Contoh: https://proyek.vercel.app/api/chat";
+    status.className = "status-line is-error";
+    return;
+  }
+  if (!/^https?:$/.test(url.protocol)) {
+    status.textContent = "Gunakan alamat http atau https.";
+    status.className = "status-line is-error";
+    return;
+  }
+  if (!setStoredEndpoint(url.href)) {
+    status.textContent = "Browser memblokir penyimpanan pengaturan.";
+    status.className = "status-line is-error";
+    return;
+  }
+  status.textContent = "Alamat backend disimpan.";
+  status.className = "status-line is-success";
+  showToast("Pengaturan disimpan.");
+  setTimeout(() => $("#settings-dialog").close(), 600);
+}
+
+async function testEndpoint() {
+  const status = $("#settings-status");
+  const raw = $("#endpoint-input").value.trim() || getEndpoint();
+  status.textContent = "Menghubungi backend...";
+  status.className = "status-line";
+  try {
+    const response = await fetch(raw, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "ping" })
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(data.error || `Backend membalas ${response.status}.`);
+    }
+    if (data.hasKey === false) {
+      status.textContent = "Backend hidup, tetapi GEMINI_API_KEY belum diatur di server.";
+      status.className = "status-line is-error";
+    } else {
+      status.textContent = "Backend siap dipakai.";
+      status.className = "status-line is-success";
+    }
+  } catch (error) {
+    status.textContent = `Gagal menghubungi backend: ${error.message}`;
+    status.className = "status-line is-error";
+  }
+}
+
+function setupSettings() {
+  const dialog = $("#settings-dialog");
+  const close = $("#btn-close-settings");
+  const input = $("#endpoint-input");
+  if (close) close.addEventListener("click", () => dialog.close());
+  $("#btn-save-settings").addEventListener("click", saveSettings);
+  $("#btn-test").addEventListener("click", testEndpoint);
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      saveSettings();
+    }
+  });
+  dialog.addEventListener("close", () => {
+    const status = $("#settings-status");
+    status.textContent = "";
+    status.className = "status-line";
+  });
+}
+
+function init() {
+  bindViewButtons();
+  $$("[data-open-settings]").forEach((button) => {
+    button.addEventListener("click", openSettings);
+  });
+  $("#pick-file").addEventListener("click", () => $("#file-input").click());
+  $("#file-input").addEventListener("change", (event) => {
+    const file = event.target.files?.[0];
+    if (file) handleFile(file);
+    event.target.value = "";
+  });
+  setupDropzone();
+  $("#btn-summarize").addEventListener("click", summarize);
+  $("#quiz-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    buildQuiz();
+  });
+  $("#btn-export-pdf").addEventListener("click", exportPDF);
+  $("#btn-export-word").addEventListener("click", exportWord);
+  setupTabs();
+  setupSettings();
+  setActivePane("summary");
+  setView("home", false);
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", init);
+} else {
+  init();
+}

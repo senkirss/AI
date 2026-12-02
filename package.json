@@ -1,0 +1,13 @@
+{
+  "name": "rangkum",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Ringkasan dan kuis otomatis dari dokumen belajar.",
+  "scripts": {
+    "check": "node --check app.js && node --check api/chat.js && node --check lib/gemini.js",
+    "dev": "vercel dev"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
