@@ -562,6 +562,25 @@ main {
   margin-top: 12px;
 }
 
+.error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.error-state .error-actions .btn {
+  margin-top: 0;
+}
+
+.field-help code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(33, 29, 23, .08);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: .95em;
+}
+
 .md {
   overflow-wrap: anywhere;
   font-size: .96rem;

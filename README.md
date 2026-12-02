@@ -72,6 +72,17 @@ Jika nama proyek Vercel berbeda, buka **Pengaturan** di aplikasi, isi alamat bac
 
 Jika frontend dibuka dari domain Vercel, aplikasi otomatis memakai `/api/chat` pada domain yang sama.
 
+## Mode kunci Gemini sendiri
+
+Kalau backend Vercel belum bisa dipakai, aplikasi tetap jalan tanpa server:
+
+1. Buka **Pengaturan** dan masukkan sandi.
+2. Pilih **Kunci Gemini sendiri (browser ini)**.
+3. Tempel API key dari [Google AI Studio](https://aistudio.google.com/apikey).
+4. Klik **Tes koneksi**, lalu **Simpan**.
+
+Key disimpan di `localStorage` browser itu saja. Key tidak masuk repository dan tidak dikirim ke server Rangkum; permintaan dikirim langsung dari browser ke `generativelanguage.googleapis.com`. Mode ini cocok untuk pemakaian pribadi, tetapi jangan dipakai di komputer bersama karena siapa pun yang memakai browser itu bisa membaca key. Untuk kembali ke server, pilih **Server (Vercel)** lalu simpan.
+
 ## CORS
 
 Backend hanya menerima permintaan dari:
@@ -94,8 +105,10 @@ Jika frontend dipasang di domain lain, tambahkan domain itu ke `ALLOWED_ORIGINS`
 
 ## Keamanan
 
-API key hanya disimpan di Environment Variables Vercel. Jangan menaruhnya di `index.html`, `app.js`, atau file lain yang masuk repository. GitHub akan menolak push yang berisi secret.
+API key server hanya disimpan di Environment Variables Vercel. Jangan menaruhnya di `index.html`, `app.js`, atau file lain yang masuk repository. GitHub akan menolak push yang berisi secret.
 
-Dialog **Pengaturan** meminta sandi sebelum dibuka. Sandi disimpan sebagai hash di `app.js`. Ini hanya penghalang UI di sisi browser, bukan pengamanan server: siapa pun yang bisa membuka aplikasi masih bisa membaca kode dan melewatinya. API key tetap aman karena tidak pernah ada di browser.
+Pada mode **Kunci Gemini sendiri**, key disimpan di `localStorage` browser pengguna dan hanya dikirim ke Google. Jangan memakai mode ini di komputer bersama. Key tidak pernah ditulis ke kode atau repository.
+
+Dialog **Pengaturan** meminta sandi sebelum dibuka. Sandi disimpan sebagai hash di `app.js`. Ini hanya penghalang UI di sisi browser, bukan pengamanan server: siapa pun yang bisa membuka aplikasi masih bisa membaca kode dan melewatinya.
 
 Jika key pernah terekspos, hapus key itu di Google AI Studio dan buat yang baru.
