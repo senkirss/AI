@@ -867,12 +867,17 @@ function downloadBlob(blob, filename) {
 
 async function exportPDF() {
   if (!state.doc) return;
-  await ensureMarkdown().catch(() => {});
   const printWindow = window.open("", "_blank");
   if (!printWindow) {
     showToast("Popup diblokir. Izinkan popup untuk ekspor PDF.");
     return;
   }
+  printWindow.document.write(
+    '<!doctype html><meta charset="utf-8"><title>Menyiapkan dokumen</title>' +
+    '<p style="font-family:Georgia,serif;padding:24px;color:#211d17">Menyiapkan dokumen...</p>'
+  );
+  await ensureMarkdown().catch(() => {});
+  if (printWindow.closed) return;
   printWindow.document.open();
   printWindow.document.write(buildExportHTML());
   printWindow.document.close();
