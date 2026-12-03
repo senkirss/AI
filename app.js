@@ -15,6 +15,10 @@ const MAX_TEXT_CHARS = 120000;
 const GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"];
 const AI_SOURCE_KEY = "rangkum_ai_source";
 const GEMINI_KEY_KEY = "rangkum_gemini_key";
+const FREE_ENDPOINT = "https://text.pollinations.ai/openai";
+const FREE_MODELS_ENDPOINT = "https://text.pollinations.ai/models";
+const FREE_MODEL = "openai";
+const FREE_MAX_CHARS = 12000;
 
 const SETTINGS_PASSWORD = {
   sha256: "217e60a471d0a9a0dcfe30a8caa196515bec08bbb286f4a6b5ba1b015865cd72",
@@ -119,14 +123,14 @@ function errorState(title, message, retryId) {
   </div>`;
 }
 
-function notReadyState(retryId) {
+function notReadyState(retryId, freeId) {
   return `<div class="error-state" role="alert">
     <p class="error-title">Layanan AI belum siap.</p>
-    <p>Backend belum punya <code>GEMINI_API_KEY</code>. Tambahkan key di Vercel lalu redeploy, atau pakai kunci Gemini sendiri lewat Pengaturan.</p>
-    <p class="error-help"><a href="https://github.com/senkirss/AI#deploy-backend-ke-vercel" target="_blank" rel="noopener">Langkah pemasangan key di Vercel</a></p>
+    <p>Backend belum punya <code>GEMINI_API_KEY</code>. Kamu bisa lanjut dengan mode gratis tanpa kunci, menambahkan key di Vercel, atau memakai kunci Gemini sendiri lewat Pengaturan.</p>
     <div class="error-actions">
+      ${freeId ? `<button type="button" class="btn btn-primary" id="${freeId}">Pakai mode gratis</button>` : ""}
       ${retryId ? `<button type="button" class="btn btn-quiet" id="${retryId}">Coba lagi</button>` : ""}
-      <button type="button" class="btn btn-primary" id="open-settings-error">Buka Pengaturan</button>
+      <button type="button" class="btn btn-quiet" id="open-settings-error">Buka Pengaturan</button>
     </div>
   </div>`;
 }
@@ -212,7 +216,8 @@ function setStoredValue(key, value) {
 }
 
 function getAiSource() {
-  return getStoredValue(AI_SOURCE_KEY) === "browser" ? "browser" : "server";
+  const stored = getStoredValue(AI_SOURCE_KEY);
+  return ["auto", "server", "browser", "free"].includes(stored) ? stored : "auto";
 }
 
 function getGeminiKey() {
@@ -312,6 +317,37 @@ function extractJson(raw) {
     }
   }
   throw new Error("Jawaban AI bukan JSON yang valid. Coba lagi.");
+}
+
+function extractPartialQuestions(raw) {
+  const text = String(raw == null ? "" : raw);
+  const start = text.indexOf("[");
+  if (start === -1) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let lastEnd = -1;
+  for (let index = start + 1; index < text.length; index += 1) {
+    const char = text[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') inString = true;
+    else if (char === "{") depth += 1;
+    else if (char === "}") {
+      depth -= 1;
+      if (depth === 0) lastEnd = index;
+    }
+  }
+  if (lastEnd === -1) return null;
+  try {
+    return JSON.parse(`${text.slice(start, lastEnd + 1)}]`);
+  } catch {
+    return null;
+  }
 }
 
 function normalizeQuestions(parsed) {
@@ -471,8 +507,7 @@ async function callBrowserAI(payload) {
   throw lastError || new Error("Gagal menghubungi Gemini.");
 }
 
-async function callAI(payload) {
-  if (getAiSource() === "browser") return callBrowserAI(payload);
+async function callServerAI(payload) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 90000);
   let response;
@@ -499,6 +534,125 @@ async function callAI(payload) {
     throw error;
   }
   return data;
+}
+
+async function callFreeAI(payload) {
+  const text = String(payload.text || "").trim().slice(0, FREE_MAX_CHARS);
+  if (!text) throw new Error("Teks dokumen kosong.");
+
+  let system;
+  let maxTokens = 2048;
+  if (payload.mode === "summary") {
+    system = buildSummaryPrompt();
+  } else if (payload.mode === "quiz") {
+    const count = Math.min(6, Math.max(1, Number(payload.count) || 10));
+    const difficulty = ["mudah", "sedang", "sulit"].includes(payload.difficulty)
+      ? payload.difficulty
+      : "sedang";
+    const type = ["pg", "bs", "campuran"].includes(payload.type) ? payload.type : "pg";
+    system = `${buildQuizPrompt(count, difficulty, type)}\nBuat pertanyaan maksimal 25 kata dan pembahasan maksimal 15 kata. Jangan mengutip kalimat panjang dari dokumen.`;
+    maxTokens = 8000;
+  } else {
+    throw new Error("Mode tidak dikenal.");
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 120000);
+  let response;
+  try {
+    response = await fetch(FREE_ENDPOINT, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: FREE_MODEL,
+        messages: [
+          { role: "system", content: system },
+          { role: "user", content: `<dokumen>\n${text}\n</dokumen>` }
+        ],
+        temperature: 0.2,
+        max_tokens: maxTokens
+      }),
+      signal: controller.signal
+    });
+  } catch (error) {
+    if (error.name === "AbortError") {
+      throw new Error("Layanan gratis terlalu lama menjawab. Coba lagi.");
+    }
+    throw new Error("Tidak bisa menghubungi layanan gratis. Periksa koneksi internet.");
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const detail = (data && data.error && data.error.message)
+      || (typeof data.error === "string" ? data.error : "")
+      || data.message
+      || "";
+    if (response.status === 402 || response.status === 429) {
+      const seconds = Number((String(detail).match(/(\d+)\s*s(?:ec)?/i) || [])[1]) || 45;
+      throw new Error(`Mode gratis sedang dibatasi. Tunggu ${seconds} detik, lalu coba lagi.`);
+    }
+    if (/prompt too long/i.test(detail)) {
+      throw new Error("Dokumen terlalu panjang untuk mode gratis. Pakai kunci Gemini sendiri atau unggah dokumen yang lebih pendek.");
+    }
+    throw new Error(detail || `Layanan gratis membalas ${response.status}.`);
+  }
+
+  const output = String((data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || "").trim();
+  if (!output) throw new Error("Layanan gratis tidak memberi jawaban. Coba lagi.");
+  if (payload.mode === "summary") {
+    return { summary: output, model: "Pollinations gratis" };
+  }
+  let parsed;
+  try {
+    parsed = extractJson(output);
+  } catch {
+    parsed = extractPartialQuestions(output);
+  }
+  if (!parsed) throw new Error("Jawaban AI bukan JSON yang valid. Coba lagi.");
+  return { questions: normalizeQuestions(parsed), model: "Pollinations gratis" };
+}
+
+let serverReady = null;
+
+async function serverHasKey() {
+  if (serverReady !== null) return serverReady;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const response = await fetch(getEndpoint(), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "ping" }),
+      signal: controller.signal
+    });
+    const data = await response.json().catch(() => ({}));
+    serverReady = response.ok && data.hasKey !== false;
+  } catch {
+    serverReady = false;
+  } finally {
+    clearTimeout(timer);
+  }
+  return serverReady;
+}
+
+async function callAI(payload) {
+  const source = getAiSource();
+  if (source === "browser") return callBrowserAI(payload);
+  if (source === "free") return callFreeAI(payload);
+  if (source === "auto") {
+    if (await serverHasKey()) {
+      try {
+        return await callServerAI(payload);
+      } catch (error) {
+        if (error.code === "NO_KEY") return callFreeAI(payload);
+        throw error;
+      }
+    }
+    return callFreeAI(payload);
+  }
+  return callServerAI(payload);
 }
 
 function openDB() {
@@ -686,10 +840,13 @@ async function summarize() {
   } catch (error) {
     console.error(error);
     body.innerHTML = error.code === "NO_KEY"
-      ? notReadyState("retry-summary")
+      ? notReadyState("retry-summary", "use-free-summary")
       : errorState("Ringkasan gagal dibuat.", error.message, "retry-summary");
     bindRetry("retry-summary", summarize);
     bindRetry("open-settings-error", requestSettings);
+    bindRetry("use-free-summary", () => {
+      if (setStoredValue(AI_SOURCE_KEY, "free")) summarize();
+    });
   } finally {
     state.busy.summary = false;
     setSummaryBusy(false);
@@ -740,10 +897,13 @@ async function buildQuiz() {
   } catch (error) {
     console.error(error);
     body.innerHTML = error.code === "NO_KEY"
-      ? notReadyState("retry-quiz")
+      ? notReadyState("retry-quiz", "use-free-quiz")
       : errorState("Kuis gagal dibuat.", error.message, "retry-quiz");
     bindRetry("retry-quiz", buildQuiz);
     bindRetry("open-settings-error", requestSettings);
+    bindRetry("use-free-quiz", () => {
+      if (setStoredValue(AI_SOURCE_KEY, "free")) buildQuiz();
+    });
   } finally {
     state.busy.quiz = false;
     setQuizBusy(false);
@@ -1258,9 +1418,10 @@ async function exportWord() {
 }
 
 function syncSourceFields() {
-  const browser = $("#ai-source").value === "browser";
-  $("#server-fields").hidden = browser;
-  $("#browser-fields").hidden = !browser;
+  const source = $("#ai-source").value;
+  $("#server-fields").hidden = source === "browser" || source === "free";
+  $("#browser-fields").hidden = source !== "browser";
+  $("#free-fields").hidden = source !== "free";
 }
 
 function openSettings() {
@@ -1277,7 +1438,7 @@ function openSettings() {
   status.className = "status-line";
   if (typeof dialog.showModal === "function") dialog.showModal();
   else dialog.setAttribute("open", "");
-  const target = source.value === "browser" ? keyInput : input;
+  const target = source.value === "browser" ? keyInput : source.value === "free" ? source : input;
   setTimeout(() => target.focus(), 50);
 }
 
@@ -1366,6 +1527,20 @@ function saveSettings() {
   const status = $("#settings-status");
   const source = $("#ai-source").value;
 
+  if (source === "free") {
+    if (!setStoredValue(AI_SOURCE_KEY, "free")) {
+      status.textContent = "Browser memblokir penyimpanan pengaturan.";
+      status.className = "status-line is-error";
+      return;
+    }
+    serverReady = null;
+    status.textContent = "Mode gratis dipakai. Tidak perlu kunci.";
+    status.className = "status-line is-success";
+    showToast("Mode gratis dipakai.");
+    setTimeout(() => $("#settings-dialog").close(), 600);
+    return;
+  }
+
   if (source === "browser") {
     const key = $("#gemini-key-input").value.trim();
     if (!key) {
@@ -1378,6 +1553,7 @@ function saveSettings() {
       status.className = "status-line is-error";
       return;
     }
+    serverReady = null;
     status.textContent = "Kunci Gemini disimpan di browser ini.";
     status.className = "status-line is-success";
     showToast("Pengaturan disimpan.");
@@ -1404,11 +1580,12 @@ function saveSettings() {
     status.className = "status-line is-error";
     return;
   }
-  if (!setStoredEndpoint(url.href) || !setStoredValue(AI_SOURCE_KEY, "server")) {
+  if (!setStoredEndpoint(url.href) || !setStoredValue(AI_SOURCE_KEY, source)) {
     status.textContent = "Browser memblokir penyimpanan pengaturan.";
     status.className = "status-line is-error";
     return;
   }
+  serverReady = null;
   status.textContent = "Alamat backend disimpan.";
   status.className = "status-line is-success";
   showToast("Pengaturan disimpan.");
@@ -1458,10 +1635,54 @@ async function testBrowserKey(status) {
   }
 }
 
+async function testFreeService(status) {
+  status.textContent = "Menguji layanan gratis...";
+  status.className = "status-line";
+  try {
+    const response = await fetch(FREE_MODELS_ENDPOINT, { headers: { Accept: "application/json" } });
+    if (!response.ok) throw new Error(`Layanan gratis membalas ${response.status}.`);
+    status.textContent = "Layanan gratis dapat dihubungi. Dibatasi sekitar 1 permintaan per 45 detik.";
+    status.className = "status-line is-success";
+  } catch (error) {
+    status.textContent = `Gagal menghubungi layanan gratis: ${error.message}`;
+    status.className = "status-line is-error";
+  }
+}
+
+async function testAuto(status) {
+  status.textContent = "Memeriksa server...";
+  status.className = "status-line";
+  serverReady = null;
+  if (await serverHasKey()) {
+    status.textContent = "Server siap dipakai.";
+    status.className = "status-line is-success";
+    return;
+  }
+  status.textContent = "Server belum siap. Memeriksa layanan gratis...";
+  try {
+    const response = await fetch(FREE_MODELS_ENDPOINT, { headers: { Accept: "application/json" } });
+    if (!response.ok) throw new Error(String(response.status));
+    status.textContent = "Server belum siap, tetapi mode gratis siap dipakai.";
+    status.className = "status-line is-success";
+  } catch {
+    status.textContent = "Server dan layanan gratis belum dapat dihubungi. Coba lagi nanti.";
+    status.className = "status-line is-error";
+  }
+}
+
 async function testEndpoint() {
   const status = $("#settings-status");
-  if ($("#ai-source").value === "browser") {
+  const source = $("#ai-source").value;
+  if (source === "browser") {
     await testBrowserKey(status);
+    return;
+  }
+  if (source === "free") {
+    await testFreeService(status);
+    return;
+  }
+  if (source === "auto") {
+    await testAuto(status);
     return;
   }
   const raw = $("#endpoint-input").value.trim() || getEndpoint();
@@ -1475,7 +1696,7 @@ async function testEndpoint() {
     });
     const data = await response.json().catch(() => ({}));
     if (response.status === 501 || (data.error && /GEMINI_API_KEY|belum dikonfigurasi/i.test(data.error))) {
-      status.textContent = "Backend hidup, tetapi GEMINI_API_KEY belum diatur. Tambahkan key di Vercel, lalu redeploy.";
+      status.textContent = "Backend hidup, tetapi GEMINI_API_KEY belum diatur. Tambahkan key di Vercel, atau pilih mode Otomatis/Gratis.";
       status.className = "status-line is-error";
       return;
     }
@@ -1483,7 +1704,7 @@ async function testEndpoint() {
       throw new Error(data.error || `Backend membalas ${response.status}.`);
     }
     if (data.hasKey === false) {
-      status.textContent = "Backend hidup, tetapi GEMINI_API_KEY belum diatur. Tambahkan key di Vercel, lalu redeploy.";
+      status.textContent = "Backend hidup, tetapi GEMINI_API_KEY belum diatur. Tambahkan key di Vercel, atau pilih mode Otomatis/Gratis.";
       status.className = "status-line is-error";
     } else {
       status.textContent = "Backend siap dipakai.";

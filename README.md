@@ -72,6 +72,17 @@ Jika nama proyek Vercel berbeda, buka **Pengaturan** di aplikasi, isi alamat bac
 
 Jika frontend dibuka dari domain Vercel, aplikasi otomatis memakai `/api/chat` pada domain yang sama.
 
+## Mode otomatis dan gratis
+
+Pengaturan punya empat sumber AI:
+
+- **Otomatis** (default): memakai server Vercel kalau `GEMINI_API_KEY` sudah diatur. Kalau server menjawab 501, aplikasi otomatis beralih ke layanan gratis.
+- **Gratis tanpa kunci**: memakai [Pollinations](https://pollinations.ai). Tidak perlu key, tetapi dibatasi sekitar 1 permintaan per 45 detik dan kualitasnya di bawah Gemini.
+- **Kunci Gemini sendiri**: memakai key dari browser pengguna.
+- **Server saja**: selalu lewat Vercel; menampilkan error kalau key server belum diatur.
+
+Pada mode gratis, teks dokumen dikirim ke layanan pihak ketiga (Pollinations). Jangan unggah dokumen rahasia. Untuk pemakaian serius, pakai key Gemini sendiri atau server sendiri.
+
 ## Mode kunci Gemini sendiri
 
 Kalau backend Vercel belum bisa dipakai, aplikasi tetap jalan tanpa server:
@@ -102,6 +113,7 @@ Jika frontend dipasang di domain lain, tambahkan domain itu ke `ALLOWED_ORIGINS`
 - Belum ada login, database, dan pembayaran.
 - Kuota gratis Gemini berlaku. Jika muncul error 429, tunggu kuota harian pulih atau ganti API key.
 - Model yang dipakai: `gemini-2.5-flash`, lalu `gemini-2.0-flash`, lalu `gemini-1.5-flash`.
+- Mode gratis dibatasi sekitar 1 permintaan per 45 detik per alamat IP dan maksimal 6 soal per kuis. Buat ringkasan dulu, tunggu sebentar, lalu buat kuis.
 
 ## Keamanan
 

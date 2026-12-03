@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,600;0,9..144,700;1,9..144,400&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=20261202c">
+  <link rel="stylesheet" href="styles.css?v=20261202d">
 </head>
 <body>
   <a class="skip-link" href="#main">Lewati ke konten</a>
@@ -265,15 +265,20 @@
       <div class="field">
         <label for="ai-source">Sumber AI</label>
         <select id="ai-source">
-          <option value="server">Server (Vercel)</option>
+          <option value="auto">Otomatis (server, lalu gratis)</option>
+          <option value="free">Gratis tanpa kunci (Pollinations)</option>
           <option value="browser">Kunci Gemini sendiri (browser ini)</option>
+          <option value="server">Server saja (Vercel)</option>
         </select>
-        <p class="field-help">Pilih server kalau backend sudah punya <code>GEMINI_API_KEY</code>. Pilih kunci sendiri untuk memakai key kamu tanpa lewat server.</p>
+        <p class="field-help">Mode otomatis memakai server kalau <code>GEMINI_API_KEY</code> sudah diatur; kalau belum, aplikasi beralih ke layanan gratis.</p>
       </div>
       <div class="field" id="server-fields">
         <label for="endpoint-input">Alamat backend</label>
         <input id="endpoint-input" type="url" spellcheck="false" placeholder="https://contoh.vercel.app/api/chat">
-        <p class="field-help">API key disimpan di server, bukan di browser.</p>
+        <p class="field-help">Dipakai pada mode otomatis dan server. API key disimpan di server, bukan di browser.</p>
+      </div>
+      <div class="field" id="free-fields" hidden>
+        <p class="field-help"><strong>Tanpa kunci.</strong> Dokumen dikirim ke layanan gratis Pollinations. Dibatasi sekitar 1 permintaan per 45 detik, kuis maksimal 6 soal, dan kualitasnya di bawah Gemini. Untuk hasil terbaik, pakai kunci Gemini sendiri.</p>
       </div>
       <div class="field" id="browser-fields" hidden>
         <label for="gemini-key-input">Gemini API key</label>
@@ -291,6 +296,6 @@
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
   <!-- Naikkan ?v= setiap app.js atau styles.css berubah agar cache GitHub Pages tidak menyajikan versi lama. -->
-  <script src="app.js?v=20261202c" defer></script>
+  <script src="app.js?v=20261202d" defer></script>
 </body>
 </html>
